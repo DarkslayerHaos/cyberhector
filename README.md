@@ -1,12 +1,12 @@
-# CyberHector
+# Cyber Hector
 
-CyberHector is a local C++ proof of concept for hybrid post-quantum file encryption. It is inspired by the file-locking workflow used by ransomware, but built for personal, legitimate, offline use: encrypting your own files with your own keys, under your own control.
+Cyber Hector is a local C++ proof of concept for hybrid post-quantum file encryption. It is inspired by the file-locking workflow used by ransomware, but built for personal, legitimate, offline use: encrypting your own files with your own keys, under your own control.
 
 It is not production or enterprise software, and it has not been independently audited or formally certified.
 
 ## How it works
 
-CyberHector splits key management and file processing into two separate binaries:
+Cyber Hector splits key management and file processing into two separate binaries:
 
 - **`cyberhector.exe`** — encrypts and decrypts the files themselves.
 - **`cyberhector_keys.exe`** — generates the ML-KEM keypair and unwraps the session key before decryption.
