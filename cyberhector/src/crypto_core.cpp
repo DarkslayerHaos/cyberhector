@@ -110,6 +110,11 @@ namespace CryptoCore
         }
 
         std::vector<unsigned char> shared_secret(secret_len);
+        struct VectorWiper
+        {
+            std::vector<unsigned char> &value;
+            ~VectorWiper() { if (!value.empty()) sodium_memzero(value.data(), value.size()); }
+        } shared_secret_wiper{shared_secret};
         std::vector<unsigned char> kem_ciphertext(kem_ct_len);
 
         // 4. Perform Key Encapsulation (Generates Secret + Capsule Ciphertext)
@@ -126,7 +131,13 @@ namespace CryptoCore
         // 5. HKDF-SHA512 key derivation over generated shared secret context
         unsigned char salt[12];
         randombytes_buf(salt, 12);
-        unsigned char wrapping_key[32];
+        unsigned char wrapping_key[32] = {};
+        struct BufferWiper
+        {
+            unsigned char *data;
+            size_t size;
+            ~BufferWiper() { sodium_memzero(data, size); }
+        } wrapping_key_wiper{wrapping_key, sizeof(wrapping_key)};
 
         derive_hkdf(wrapping_key, 32, shared_secret.data(), shared_secret.size(), salt, 12, Config::INFO);
 
@@ -144,8 +155,6 @@ namespace CryptoCore
         unsigned long long ct_len;
         if (crypto_aead_xchacha20poly1305_ietf_encrypt(ct.data(), &ct_len, symkey.data(), symkey.size(), corner_aad.data(), corner_aad.size(), NULL, nonce, wrapping_key) != 0)
         {
-            sodium_memzero(shared_secret.data(), shared_secret.size());
-            sodium_memzero(wrapping_key, 32);
             throw std::runtime_error("Symmetric encryption over symmetric key material failed.");
         }
 
@@ -156,10 +165,6 @@ namespace CryptoCore
         pkg.insert(pkg.end(), kem_ciphertext.begin(), kem_ciphertext.end()); // KEM_CT
         pkg.insert(pkg.end(), nonce, nonce + 24);                            // NONCE (24)
         pkg.insert(pkg.end(), ct.begin(), ct.end());                         // CIPHERTEXT + TAG (48)
-
-        // Memory cleanup
-        sodium_memzero(shared_secret.data(), shared_secret.size());
-        sodium_memzero(wrapping_key, 32);
 
         // 9. Process envelope serialization to Standard Base64 String format
         size_t b64_len = sodium_base64_encoded_len(pkg.size(), sodium_base64_VARIANT_ORIGINAL);
@@ -217,4 +222,4 @@ namespace CryptoCore
 
         return pt;
     }
-}
+}

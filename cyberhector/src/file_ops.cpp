@@ -105,8 +105,12 @@ namespace FileOps
         for (const auto &entry : fs::recursive_directory_iterator(target))
         {
             // Explicitly ensure it's a regular file before processing, ignoring directories and excluded extensions
+            const std::string filename = entry.path().filename().string();
+            const std::string encrypted_temp_suffix = Config::FILE_EXTENSION + ".part";
             if (!entry.is_regular_file() || entry.path().extension() == Config::FILE_EXTENSION ||
-                entry.path().filename() == Config::EWK_FILENAME)
+                entry.path().filename() == Config::EWK_FILENAME ||
+                (filename.size() >= encrypted_temp_suffix.size() &&
+                 filename.compare(filename.size() - encrypted_temp_suffix.size(), encrypted_temp_suffix.size(), encrypted_temp_suffix) == 0))
                 continue;
 
             try
@@ -127,9 +131,25 @@ namespace FileOps
 
                 fs::path out_path = entry.path();
                 out_path += Config::FILE_EXTENSION;
-                std::ofstream out_file(out_path, std::ios::binary);
+                if (fs::exists(out_path))
+                {
+                    std::cerr << "[-] Skipped: " << entry.path().filename()
+                              << " (encrypted destination already exists)\n";
+                    continue;
+                }
+
+                fs::path temp_path = out_path;
+                temp_path += ".part";
+                if (fs::exists(temp_path))
+                {
+                    std::cerr << "[-] Skipped: " << entry.path().filename()
+                              << " (temporary destination already exists)\n";
+                    continue;
+                }
+
+                std::ofstream out_file(temp_path, std::ios::binary);
                 if (!out_file.is_open())
-                    throw std::runtime_error("Cannot create encrypted file");
+                    throw std::runtime_error("Cannot create temporary encrypted file");
 
                 // Initialize libsodium's secretstream state and header
                 crypto_secretstream_xchacha20poly1305_state state;
@@ -174,6 +194,9 @@ namespace FileOps
                 if (!out_file)
                     throw std::runtime_error("Could not write the encrypted file (disk full?)");
 
+                // Publish the completed ciphertext without overwriting an existing file.
+                fs::rename(temp_path, out_path);
+
                 // Shred the original file header before deletion if configured
                 if (Config::REMOVE_ORIGINAL_FILES)
                     secure_shred_head(entry.path());
@@ -182,6 +205,10 @@ namespace FileOps
             }
             catch (const std::exception &e)
             {
+                std::error_code ignored;
+                fs::path failed_temp = entry.path();
+                failed_temp += Config::FILE_EXTENSION + ".part";
+                fs::remove(failed_temp, ignored);
                 std::cerr << "[-] Failed: " << entry.path().filename() << " (" << e.what() << ")\n";
             }
         }
@@ -236,9 +263,14 @@ namespace FileOps
 
                 // Read and validate original metadata [MAGIC] + [VERSION]
                 std::vector<char> magic_buf(Config::MAGIC.length());
-                in_file.read(magic_buf.data(), Config::MAGIC.length());
-                unsigned char version_val;
-                in_file.read((char *)&version_val, 1);
+                in_file.read(magic_buf.data(), static_cast<std::streamsize>(magic_buf.size()));
+                if (in_file.gcount() != static_cast<std::streamsize>(magic_buf.size()))
+                    throw std::runtime_error("Truncated metadata header");
+
+                unsigned char version_val = 0;
+                in_file.read(reinterpret_cast<char *>(&version_val), 1);
+                if (in_file.gcount() != 1)
+                    throw std::runtime_error("Missing metadata version");
 
                 if (std::string(magic_buf.data(), magic_buf.size()) != Config::MAGIC || version_val != Config::VERSION)
                     throw std::runtime_error("Metadata header mismatch (Integrity error)");
@@ -310,4 +342,4 @@ namespace FileOps
         // The key may only be destroyed if something was decrypted and nothing failed
         return failed == 0 && decrypted > 0;
     }
-}
+}

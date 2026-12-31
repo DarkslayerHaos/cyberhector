@@ -12,6 +12,16 @@
 
 namespace fs = std::filesystem;
 
+struct KeyWiper
+{
+    std::vector<unsigned char> &key;
+    ~KeyWiper()
+    {
+        if (!key.empty())
+            sodium_memzero(key.data(), key.size());
+    }
+};
+
 /**
  * Forward declarations for cryptographic core functions.
  * Implementation resides in crypto_core.cpp
@@ -85,6 +95,7 @@ int main()
         if (choice == "1")
         {
             std::vector<unsigned char> master_key;
+            KeyWiper key_wiper{master_key};
             if (fs::exists(Config::EWK_FILENAME))
             {
                 // Reuse the same key, so older encrypted files stay readable
@@ -95,6 +106,18 @@ int main()
             }
             else
             {
+                // Never create a new key while encrypted files from an older key remain.
+                const fs::path target(Config::TARGET_DIR);
+                if (fs::exists(target))
+                {
+                    for (const auto &entry : fs::recursive_directory_iterator(target))
+                    {
+                        if (entry.is_regular_file() && entry.path().extension() == Config::FILE_EXTENSION)
+                            throw std::runtime_error("Key capsule is missing, but encrypted .cybr files exist. "
+                                                     "Restore the original capsule before encrypting anything.");
+                    }
+                }
+
                 std::cout << "\n[>] Generating session keys..." << std::endl;
                 master_key = CryptoCore::generate_symkey();
             }
@@ -112,6 +135,7 @@ int main()
                 throw std::runtime_error("Key capsule file (" + Config::EWK_FILENAME + ") missing!");
 
             std::vector<unsigned char> master_key = read_unwrapped_key();
+            KeyWiper key_wiper{master_key};
             if (master_key.empty())
                 throw std::runtime_error("Could not read the key: unwrap " + Config::EWK_FILENAME + " with the Key Utility first.");
 
@@ -155,4 +179,4 @@ int main()
     }
 
     return 0;
-}
+}
