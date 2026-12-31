@@ -5,17 +5,41 @@
 
 #include <iostream>
 #include <fstream>
+#include <filesystem>
+#include <cstring>
 #include <vector>
 #include <sodium.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/bio.h>
+#include <openssl/x509.h>
+#include <openssl/pkcs12.h>
 #include "config.hpp"
 
 namespace CryptoCore
 {
     /** @brief Decrypts a Base64-encoded package using a ML-KEM PEM private key file.*/
     std::vector<unsigned char> decrypt_symkey_ml_kem(const std::string &b64_pkg, const std::string &pem_priv_key);
+}
+
+namespace
+{
+    constexpr int PBKDF2_ITERATIONS = 600000;
+    constexpr size_t MIN_PASSWORD = 8;
+
+    /** Writes the private key as PKCS#8, encrypted with AES-256-CBC. */
+    bool write_encrypted_key(BIO *bio, EVP_PKEY *key, const char *password)
+    {
+        PKCS8_PRIV_KEY_INFO *info = EVP_PKEY2PKCS8(key);
+        if (!info)
+            return false;
+        X509_SIG *encrypted = PKCS8_encrypt(-1, EVP_aes_256_cbc(), password, static_cast<int>(std::strlen(password)),
+                                            nullptr, 0, PBKDF2_ITERATIONS, info);
+        const bool written = encrypted && PEM_write_bio_PKCS8(bio, encrypted) == 1;
+        X509_SIG_free(encrypted);
+        PKCS8_PRIV_KEY_INFO_free(info);
+        return written;
+    }
 }
 
 namespace KeyPairUtils
@@ -25,56 +49,47 @@ namespace KeyPairUtils
      */
     void generate_ml_kem_keypair()
     {
-        EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(nullptr, Config::KEM_ALGORITHM.c_str(), nullptr);
-        if (!ctx || EVP_PKEY_keygen_init(ctx) <= 0)
+        // Never overwrite a key: files sealed to it could not be opened again
+        if (std::filesystem::exists(Config::PRIVATE_KEY_FILENAME) || std::filesystem::exists(Config::PUBLIC_KEY_FILENAME))
         {
-            std::cerr << "[-] Error: Could not initialize OpenSSL KEM context.\n";
-            if (ctx)
-            {
-                EVP_PKEY_CTX_free(ctx);
-            }
+            std::cerr << "[-] Error: a key file already exists. Move it away before generating a new pair.\n";
             return;
         }
 
-        EVP_PKEY *pkey = nullptr;
-        if (EVP_PKEY_keygen(ctx, &pkey) <= 0)
+        // Asks twice and hides the typed characters
+        char password[256] = {};
+        if (EVP_read_pw_string(password, sizeof(password), "[>] New private key password (min 8): ", 1) != 0 ||
+            std::strlen(password) < MIN_PASSWORD)
         {
-            std::cerr << "[-] Error: ML-KEM key generation failed.\n";
-            EVP_PKEY_CTX_free(ctx);
+            sodium_memzero(password, sizeof(password));
+            std::cerr << "[-] Error: passwords must match and have at least 8 characters. Nothing was created.\n";
             return;
         }
 
-        // Save public key to file in PEM format
-        BIO *pub_bio = BIO_new_file(Config::PUBLIC_KEY_FILENAME.c_str(), "w");
-        if (!pub_bio)
-        {
-            std::cerr << "[-] Error: Could not create public key file.\n";
-            EVP_PKEY_free(pkey);
-            EVP_PKEY_CTX_free(ctx);
-            return;
-        }
-        PEM_write_bio_PUBKEY(pub_bio, pkey);
-        BIO_free(pub_bio);
-
-        // Save private key to file in PEM format (unencrypted PKCS#8)
-        BIO *priv_bio = BIO_new_file(Config::PRIVATE_KEY_FILENAME.c_str(), "w");
-        if (!priv_bio)
-        {
-            std::cerr << "[-] Error: Could not create private key file.\n";
-            EVP_PKEY_free(pkey);
-            EVP_PKEY_CTX_free(ctx);
-            return;
-        }
-        PEM_write_bio_PrivateKey(priv_bio, pkey, nullptr, nullptr, 0, nullptr, nullptr);
+        EVP_PKEY *pkey = EVP_PKEY_Q_keygen(nullptr, nullptr, Config::KEM_ALGORITHM.c_str());
+        BIO *priv_bio = pkey ? BIO_new_file(Config::PRIVATE_KEY_FILENAME.c_str(), "w") : nullptr;
+        const bool saved_private = priv_bio && write_encrypted_key(priv_bio, pkey, password);
+        sodium_memzero(password, sizeof(password));
         BIO_free(priv_bio);
 
-        // Clean OpenSSL structs
+        BIO *pub_bio = saved_private ? BIO_new_file(Config::PUBLIC_KEY_FILENAME.c_str(), "w") : nullptr;
+        const bool saved_public = pub_bio && PEM_write_bio_PUBKEY(pub_bio, pkey) == 1;
+        BIO_free(pub_bio);
         EVP_PKEY_free(pkey);
-        EVP_PKEY_CTX_free(ctx);
 
-        std::cout << "\n--- NEW MK-KEM 1024 PEM KEYPAIR GENERATED AND SAVED ---\n";
+        if (!saved_public)
+        {
+            std::error_code ignored;
+            std::filesystem::remove(Config::PRIVATE_KEY_FILENAME, ignored);
+            std::filesystem::remove(Config::PUBLIC_KEY_FILENAME, ignored);
+            std::cerr << "[-] Error: ML-KEM key generation failed. Nothing was created.\n";
+            return;
+        }
+
+        std::cout << "\n--- NEW ML-KEM 1024 PEM KEYPAIR GENERATED AND SAVED ---\n";
         std::cout << "[+] Public key saved to (PEM):  " << Config::PUBLIC_KEY_FILENAME << "\n";
-        std::cout << "[+] Private key saved to (PEM): " << Config::PRIVATE_KEY_FILENAME << "\n";
+        std::cout << "[+] Private key saved to (PEM, password protected): " << Config::PRIVATE_KEY_FILENAME << "\n";
+        std::cout << "[!] Put the public key in PUBLIC_KEY_PEM (cyberhector/src/config.hpp) and rebuild.\n";
         std::cout << "-----------------------------------------------------\n\n";
     }
 
@@ -117,10 +132,15 @@ namespace KeyPairUtils
 
             sodium_memzero(symkey.data(), symkey.size());
 
-            std::ofstream ofs(Config::EWK_FILENAME, std::ios::trunc);
+            // Replace the capsule only after the new content is safely written
+            const std::string temp_path = Config::EWK_FILENAME + ".tmp";
+            std::ofstream ofs(temp_path, std::ios::trunc);
             ofs << b64_out.data();
-
+            ofs.close();
             sodium_memzero(b64_out.data(), b64_out.size());
+            if (!ofs)
+                throw std::runtime_error("Could not write the unwrapped key; the capsule was not changed.");
+            std::filesystem::rename(temp_path, Config::EWK_FILENAME);
 
             std::cout << "[+] Success: Session key unwrapped and saved to disk.\n";
         }
@@ -129,4 +149,4 @@ namespace KeyPairUtils
             std::cerr << "[-] Unwrap failed: " << e.what() << "\n";
         }
     }
-}
+}

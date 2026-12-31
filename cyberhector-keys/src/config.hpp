@@ -30,4 +30,4 @@ namespace Config
     const std::string KEM_ALGORITHM = "ML-KEM-1024";
 }
 
-#endif
+#endif

@@ -26,7 +26,7 @@ LDFLAGS = -static -static-libgcc -static-libstdc++ \
           -Wl,--strip-all
 
 # External libraries
-LIBS = -lssl -lsodium -lcrypto -lws2_32 -lcrypt32 -lpthread
+LIBS = -lssl -lsodium -lcrypto -lws2_32 -lcrypt32 -lpthread -lbcrypt
 
 # --- BUILD TARGETS ---
 

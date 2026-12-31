@@ -19,6 +19,8 @@ namespace Config
     const std::string EWK_FILENAME = "00000000.ewk";
     const std::string TARGET_DIR = "Private Folder";
     const bool REMOVE_ORIGINAL_FILES = true;
+    // Destroy the key capsule after every file was decrypted
+    const bool REMOVE_KEY_CAPSULE = false;
 
     // Crypto Metadata (Header)
     const std::string INFO = "CyberHector-PQC";
