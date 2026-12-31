@@ -1,12 +1,12 @@
-# Cyber Hector
+# CyberHector
 
-Cyber Hector is a local C++ proof of concept for hybrid post-quantum file encryption. It is inspired by the file-locking workflow used by ransomware, but built for personal, legitimate, offline use: encrypting your own files with your own keys, under your own control.
+CyberHector is a local C++ proof of concept for hybrid post-quantum file encryption. It is inspired by the file-locking workflow used by ransomware, but built for personal, legitimate, offline use: encrypting your own files with your own keys, under your own control.
 
 It is not production or enterprise software, and it has not been independently audited or formally certified.
 
 ## How it works
 
-Cyber Hector splits key management and file processing into two separate binaries:
+CyberHector splits key management and file processing into two separate binaries:
 
 - **`cyberhector.exe`** — encrypts and decrypts the files themselves.
 - **`cyberhector_keys.exe`** — generates the password-protected ML-KEM key pair and unwraps the session key before decryption.
@@ -54,13 +54,9 @@ After unwrapping, the `.ewk` file holds the session key **in plain text**. Optio
 | Max file size | 20 GB |
 | Chunk size | 4 MB |
 
-<<<<<<< HEAD
 Set `REMOVE_KEY_CAPSULE` to `true` to destroy the capsule after all files are decrypted successfully. It is `false` by default.
 
 Files are matched by the configured constants in `src/config.hpp`, not hardcoded — changing the target directory, extension, or key filename only requires editing that file.
-=======
-Files are matched by the configured constants in `src/config.hpp`— changing the target directory, extension, or key filename only requires editing that file.
->>>>>>> e94b6afafa2b3ecc50dc78318dbfc52519f73053
 
 ### Secure deletion
 
